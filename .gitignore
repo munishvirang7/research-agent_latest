@@ -1,0 +1,32 @@
+# Environment
+.env
+__pycache__/
+*.pyc
+*.pyo
+.DS_Store
+
+# Uploaded files (user uploads via UI)
+data/uploads/
+ui/data/uploads/
+
+# Session data (temporary user sessions)
+ui/data/sessions/
+
+# Generated outputs
+outputs/
+
+# Logs (temporary)
+logs/*.log
+
+# Python env
+venv/
+.venv/
+*.egg-info/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Temp files
+*.tmp
+*.bak
+ui/app.py.new_styles

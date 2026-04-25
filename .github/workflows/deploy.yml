@@ -1,0 +1,83 @@
+name: Deploy to EC2 (Research Agent)
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:  # Allow manual triggering
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    
+    steps:
+      - name: Deploy to EC2
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ubuntu
+          key: ${{ secrets.EC2_SSH_KEY }}
+          script: |
+            echo " Starting deployment..."
+            
+            # Navigate to app directory
+            cd ~/research-agent || { echo " App directory not found"; exit 1; }
+            
+            # Create backup of current docker-compose
+            if [ -f docker-compose.yml ]; then
+              cp docker-compose.yml docker-compose.yml.backup
+              echo " Created backup of current deployment"
+            fi
+            
+            # Pull latest code
+            echo "Pulling latest code..."
+            git pull || { echo " Git pull failed"; exit 1; }
+            
+            # Check if docker-compose.yml exists
+            if [ ! -f docker-compose.yml ]; then
+              echo " docker-compose.yml not found after git pull"
+              exit 1
+            fi
+            
+            # Build and start containers with timeout
+            echo " Building and starting containers..."
+            timeout 300 sudo docker compose up -d --build --remove-orphans
+            
+            if [ $? -eq 0 ]; then
+              echo " Containers started successfully"
+            else
+              echo " Container startup failed, attempting rollback..."
+              if [ -f docker-compose.yml.backup ]; then
+                mv docker-compose.yml.backup docker-compose.yml
+                sudo docker compose up -d --remove-orphans
+                echo " Rollback attempted"
+              fi
+              exit 1
+            fi
+            
+            # Wait for services to be ready
+            echo " Waiting for services to start..."
+            sleep 30
+            
+            # Check if containers are running
+            if sudo docker compose ps | grep -q "Up"; then
+              echo "Deployment successful!"
+              echo " Container status:"
+              sudo docker compose ps
+              
+              # Basic health check
+              if curl -f http://localhost/_stcore/health > /dev/null 2>&1; then
+                echo " Health check passed!"
+              else
+                echo " Health check failed, but containers are running"
+              fi
+              
+              # Clean up old images
+              echo " Cleaning up old images..."
+              sudo docker image prune -f
+              
+              echo " Deployment completed successfully!"
+            else
+              echo " Deployment failed - containers not running"
+              sudo docker compose logs --tail=20
+              exit 1
+            fi

@@ -1,0 +1,42 @@
+version: '3.8'
+
+services:
+  research-agent:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    expose:
+      - "8501"
+    env_file:
+      - .env
+    volumes:
+      - ./ui/data:/app/ui/data
+      - ./outputs:/app/outputs
+      - ./data/uploads:/app/data/uploads
+    restart: unless-stopped
+    networks:
+      - web_network
+
+  caddy:
+    image: caddy:latest
+    container_name: research-agent-caddy-1
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - research-agent
+    networks:
+      - web_network
+
+networks:
+  web_network:
+    name: research-agent_network
+
+volumes:
+  caddy_data:
+  caddy_config:

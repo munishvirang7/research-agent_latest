@@ -1,0 +1,24 @@
+research.mdtlabs.org {
+    reverse_proxy research-agent:8501
+
+    encode zstd gzip
+    log {
+        output file /data/access.log
+    }
+}
+
+scanner.mdtlabs.org {
+    reverse_proxy pulse-labs-signal-scanner-labs-scanner-1:8501
+    encode zstd gzip
+    log {
+        output file /data/access.log
+    }
+}
+
+data.literacy.mdtlabs.org {
+    reverse_proxy 172.17.0.1:8084
+    encode zstd gzip
+    log {
+        output file /data/data-literacy.log
+    }
+}
