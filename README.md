@@ -205,6 +205,22 @@ User Input (UI)
 
 ---
 
+### 🤖 Agent Usage Per Step
+
+| Step | Description | Agent(s) Used |
+|------|-------------|---------------|
+| Step 1 | User configures the paper | *(User input — no agent)* |
+| Step 2 | User uploads content & data | *(User input — no agent)* |
+| Step 3 | Reference Vault builds verified pool | *(Pre-agent tool — no LLM agent)* |
+| Step 4a | Literature landscape mapping | 📚 Literature Discovery Agent |
+| Step 4b | Citation & reference finding | 📎 Reference Finder Agent |
+| Step 4c | Reference verification via CrossRef | ✅ Reference Validator Agent |
+| Step 4d | Synthesis of findings into narrative | 🔬 Research Synthesis Agent |
+| Step 4e | Full paper drafting | ✍️ Paper Writer Agent |
+| Step 5 | Output export (Word / PDF / Markdown) | *(System export — no agent)* |
+
+---
+
 ## 🛠️ Tools & APIs Used
 
 | Tool | File | Purpose | Cost |
