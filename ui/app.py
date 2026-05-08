@@ -14,7 +14,7 @@ from agents.model_config import (
     AGENT_DEFINITIONS,
 )
 from ui.persistence import save_session, load_session, clear_session, has_saved_session
-from tools.winston_ai_tool import check_ai_score
+from tools.winston_ai_tool import check_ai_score, check_plagiarism
 
 # ─── Page Config ───────────────────────────────────────
 st.set_page_config(
@@ -873,6 +873,7 @@ with tab3:
 
         # ── Rerun only if we have output ──────────────────────────────────────
         if st.session_state["final_output"]:
+            st.session_state["goto_output"] = True
             st.rerun()
         else:
             st.error("⚠️ The crew ran but returned no output. Check your terminal for errors.")
@@ -963,7 +964,11 @@ with tab4:
         # ── Extract references FIRST (before dashboard) ──
         from tools.exporter import export_to_word, export_to_pdf, extract_references
         references = extract_references(output)
-        st.session_state["references"] = references
+        if references:
+            st.session_state["references"] = references
+        else:
+            # Crew runner already stored vault-validated refs; don't overwrite with empty
+            references = st.session_state.get("references", "")
 
         # ── Paper Stats ───────────────────────────────────
         ref_count = len([r for r in references.split("\n") if r.strip()]) if references else 0
@@ -979,11 +984,15 @@ with tab4:
         st.markdown('<div class="section-header">📊 Paper Health Dashboard</div>',
                     unsafe_allow_html=True)
 
-        # ── Run AI Detection check if not already done ──
+        # ── Run AI Detection and Plagiarism checks if not already done ──
         quality = st.session_state.get("quality_results", {})
         if "ai_detection" not in quality:
             ai_result = check_ai_score(output)
             quality["ai_detection"] = ai_result
+            st.session_state["quality_results"] = quality
+        if "plagiarism" not in quality:
+            plag_result = check_plagiarism(output)
+            quality["plagiarism"] = plag_result
             st.session_state["quality_results"] = quality
         references = st.session_state.get("references", "")
 
@@ -1041,7 +1050,7 @@ with tab4:
                     <div style="margin:0.5rem 0;">
                         <span class="coming-soon-badge">🔒 Coming Soon</span>
                     </div>
-                    <div class="hc-powered">Add COPYSCAPE credentials to .env to activate</div>
+                    <div class="hc-powered">Add WINSTON_API_KEY to .env to activate</div>
                 </div>
                 """, unsafe_allow_html=True)
             elif plag.get("status") == "ok":
@@ -1055,7 +1064,7 @@ with tab4:
                     <div class="hc-title">Plagiarism</div>
                     <div class="hc-score" style="color:{fg};">{score}%</div>
                     <div><span class="health-badge" style="background:{bg};color:{fg};">{icon} {plag['label']}</span></div>
-                    <div class="hc-powered">Powered by Copyscape</div>
+                    <div class="hc-powered">Powered by Winston AI</div>
                 </div>
                 """, unsafe_allow_html=True)
             else:
@@ -1067,7 +1076,7 @@ with tab4:
                     <div class="hc-title">Plagiarism</div>
                     <div><span class="health-badge" style="background:#FEE2E2;color:#991B1B;">⚠️ {plag_label}</span></div>
                     <div style="color:#DC2626;font-size:0.72rem;margin-top:0.4rem;word-break:break-word;">{plag_msg}</div>
-                    <div class="hc-powered">Powered by Copyscape</div>
+                    <div class="hc-powered">Powered by Winston AI</div>
                 </div>
                 """, unsafe_allow_html=True)
 
@@ -1141,3 +1150,28 @@ with tab4:
 
         with out_tab2:
             st.code(output, language="markdown")
+
+# ── Auto-navigate to Output tab after crew completes ─────────────────────────
+if st.session_state.pop("goto_output", False):
+    st.markdown("""
+    <script>
+        function clickOutputTab() {
+            var tabs = window.parent.document.querySelectorAll('[data-baseweb="tab"]');
+            for (var i = 0; i < tabs.length; i++) {
+                if (tabs[i].innerText.trim() === "Output") {
+                    tabs[i].click();
+                    return true;
+                }
+            }
+            return false;
+        }
+        // Retry up to 10 times every 150ms in case DOM isn't ready
+        var attempts = 0;
+        var interval = setInterval(function() {
+            if (clickOutputTab() || attempts >= 10) {
+                clearInterval(interval);
+            }
+            attempts++;
+        }, 150);
+    </script>
+    """, unsafe_allow_html=True)

@@ -16,6 +16,6 @@ humanisation_agent = Agent(
     ),
     verbose=True,
     allow_delegation=False,
-    max_iter=2,        # Humanisation is one-shot — no looping needed
-    max_retry_limit=1  # Fail fast rather than hang
+    max_iter=3,
+    max_retry_limit=2
 )

@@ -6,6 +6,7 @@ logger = get_logger("tools.winston_ai")
 
 WINSTON_API_KEY = os.getenv("WINSTON_API_KEY", "")
 WINSTON_API_URL = "https://api.gowinston.ai/v2/ai-content-detection"
+WINSTON_PLAGIARISM_URL = "https://api.gowinston.ai/v2/plagiarism"
 MIN_CHARS = 300  # Winston AI requires at least 300 characters
 
 FEATURE_ENABLED = bool(WINSTON_API_KEY)
@@ -100,6 +101,105 @@ def check_ai_score(text: str) -> dict:
         return {
             "enabled": True,
             "score": None,
+            "label": "Error",
+            "status": "error",
+            "message": f"Unexpected error: {str(e)}"
+        }
+
+
+def check_plagiarism(text: str) -> dict:
+    """
+    Submit text to Winston AI plagiarism endpoint and return similarity score.
+
+    Returns:
+        {
+            "enabled": bool,
+            "score": float,           # % similarity found online
+            "matches": int,           # number of matching sources
+            "label": str,             # "Original", "Some Matches", "High Similarity"
+            "status": "ok" | "error" | "pending",
+            "message": str
+        }
+    """
+    log_tool_call(logger, "Winston AI Plagiarism", {"text_length": len(text)})
+
+    if not FEATURE_ENABLED:
+        return {
+            "enabled": False,
+            "score": None,
+            "matches": None,
+            "label": "Pending Integration",
+            "status": "pending",
+            "message": "Winston AI API key not configured. Add WINSTON_API_KEY to .env to activate."
+        }
+
+    if len(text) < MIN_CHARS:
+        return {
+            "enabled": True,
+            "score": None,
+            "matches": None,
+            "label": "Too Short",
+            "status": "error",
+            "message": f"Text must be at least {MIN_CHARS} characters (got {len(text)})"
+        }
+
+    try:
+        headers = {
+            "Authorization": f"Bearer {WINSTON_API_KEY}",
+            "Content-Type": "application/json"
+        }
+        payload = {
+            "text": text[:25000],
+            "language": "en"
+        }
+
+        log_api_call(logger, "Winston AI Plagiarism", WINSTON_PLAGIARISM_URL)
+        response = requests.post(WINSTON_PLAGIARISM_URL, json=payload, headers=headers, timeout=60)
+        log_api_response(logger, "Winston AI Plagiarism", response.status_code, response.status_code == 200)
+
+        response.raise_for_status()
+        data = response.json()
+
+        # Winston returns a list of matched sources under "results" or "sources"
+        sources = data.get("results", data.get("sources", []))
+        match_count = len(sources)
+        similarity = round(data.get("score", data.get("plagiarism_score", 0)), 1)
+
+        if similarity < 5:
+            label = "Original"
+        elif similarity < 20:
+            label = "Some Matches"
+        else:
+            label = "High Similarity"
+
+        logger.info(f"Winston AI Plagiarism: {similarity}% similarity, {match_count} sources ({label})")
+        log_tool_result(logger, "Winston AI Plagiarism", True, f"{similarity}% similarity")
+
+        return {
+            "enabled": True,
+            "score": similarity,
+            "matches": match_count,
+            "label": label,
+            "status": "ok",
+            "message": f"Plagiarism check complete: {similarity}% similarity across {match_count} sources"
+        }
+
+    except requests.exceptions.HTTPError as e:
+        log_error(logger, e, "Winston AI Plagiarism")
+        return {
+            "enabled": True,
+            "score": None,
+            "matches": None,
+            "label": "Error",
+            "status": "error",
+            "message": f"Winston AI Plagiarism error: {str(e)}"
+        }
+    except Exception as e:
+        log_error(logger, e, "Winston AI Plagiarism")
+        return {
+            "enabled": True,
+            "score": None,
+            "matches": None,
             "label": "Error",
             "status": "error",
             "message": f"Unexpected error: {str(e)}"

@@ -20,6 +20,27 @@ class ReferenceVault:
         self.validated = []
         self.rejected  = []
 
+    # Generic web-page titles that DuckDuckGo returns instead of real papers
+    _JUNK_TITLES = {
+        "pubmed", "advanced search", "search results", "search", "home",
+        "index", "google scholar", "researchgate", "semantic scholar",
+        "crossref", "doi", "abstract", "full text", "article", "login",
+        "sign in", "error", "page not found", "journal", "springer",
+        "elsevier", "wiley", "nature", "science", "plos one",
+    }
+
+    @classmethod
+    def _is_junk(cls, title: str) -> bool:
+        """Return True if a title is a generic web-page name, not a real paper."""
+        t = title.strip().lower()
+        if not t or len(t.split()) < 4:
+            return True
+        return t in cls._JUNK_TITLES or any(t == j for j in cls._JUNK_TITLES)
+
+    @staticmethod
+    def _has_real_authors(authors: list) -> bool:
+        return bool(authors) and authors != ["N/A"] and authors != [""]
+
     def search_and_validate(self, query: str, limit: int = 8) -> None:
         print(f"\n🔍 Searching: {query}")
         papers = search_papers_ddg(query, limit=limit)
@@ -33,18 +54,33 @@ class ReferenceVault:
                 continue
 
             title = paper["title"].replace(" - PubMed", "").strip()
+
+            # Skip obviously bad DuckDuckGo results before hitting CrossRef
+            if self._is_junk(title):
+                print(f"   🗑️ Skipped junk title: {title[:60]}")
+                continue
+
             print(f"   🔎 Validating: {title[:70]}...")
             time.sleep(1)
 
             result = validate_reference_crossref(title)
 
             if result["status"] == "VALIDATED":
+                returned_title = result.get("title", "")
+                authors = result.get("authors", [])
+
+                # Reject if CrossRef returned a junk title or no real authors
+                if self._is_junk(returned_title) or not self._has_real_authors(authors):
+                    self.rejected.append(title)
+                    print(f"   ❌ REJECTED — poor CrossRef match (title or authors missing)")
+                    continue
+
                 # Avoid duplicates
                 existing_dois = [r["doi"] for r in self.validated]
                 if result["doi"] not in existing_dois:
                     self.validated.append({
-                        "title":     result["title"],
-                        "authors":   result["authors"],
+                        "title":     returned_title,
+                        "authors":   authors,
                         "year":      result["year"],
                         "doi":       result["doi"],
                         "url":       f"https://doi.org/{result['doi']}",
@@ -129,7 +165,8 @@ class ReferenceVault:
             doi     = ref.get("doi", "")
             url     = f"https://doi.org/{doi}" if doi else ref.get("url", "")
 
-            lines.append(f"{author_str} ({year}). {title}. https://doi.org/{doi}\n")
+            doi_url = f"https://doi.org/{doi}"
+            lines.append(f"{author_str} ({year}). {title}. [{doi_url}]({doi_url})\n")
 
         return "\n".join(lines)
 

@@ -25,10 +25,9 @@ from tasks.literature_task import create_literature_task
 from tasks.reference_tasks import create_reference_task, create_validation_task
 from tasks.writing_tasks import create_synthesis_task, create_writing_task
 from tasks.data_analysis_task import create_data_analysis_task
-from tasks.humanisation_task import create_humanisation_task
+from tasks.humanisation_task import create_humanisation_task, create_burstiness_task
 from tools.reference_vault import ReferenceVault
-from tools.winston_ai_tool import check_ai_score
-from tools.copyscape_tool import check_plagiarism
+from tools.winston_ai_tool import check_ai_score, check_plagiarism
 from utils.logger import get_logger, log_agent_start, log_agent_complete, log_separator, log_error
 
 # Initialize logger
@@ -90,8 +89,8 @@ def get_llm(agent_key: str, agent_models: dict, global_model: str) -> LLM:
 
 def run_quality_checks(paper_text: str) -> dict:
     """
-    Run Winston AI and Copyscape checks on the final paper.
-    Both are feature-flagged — silently skipped if API keys not configured.
+    Run Winston AI checks (AI detection + plagiarism) on the final paper.
+    Both are feature-flagged — silently skipped if WINSTON_API_KEY not configured.
     Results stored in st.session_state for the Health Dashboard UI.
     """
     logger.info("Starting quality checks...")
@@ -109,17 +108,17 @@ def run_quality_checks(paper_text: str) -> dict:
         log(f"Winston AI: {ai_result['message']}")
         logger.warning(f"Winston AI error: {ai_result['message']}")
 
-    # Plagiarism (Copyscape)
-    log("Plagiarism check - Copyscape...")
+    # Plagiarism (Winston AI)
+    log("Plagiarism check - Winston AI...")
     plagiarism_result = check_plagiarism(paper_text)
     if plagiarism_result["status"] == "pending":
-        log("Copyscape: Not configured yet (add COPYSCAPE_USERNAME + COPYSCAPE_API_KEY to activate)")
+        log("Winston AI Plagiarism: Not configured yet (add WINSTON_API_KEY to activate)")
     elif plagiarism_result["status"] == "ok":
-        log(f"Copyscape: {plagiarism_result['score']}% similarity — {plagiarism_result['label']}")
-        logger.info(f"Copyscape: {plagiarism_result['score']}% similarity ({plagiarism_result['label']})")
+        log(f"Winston AI Plagiarism: {plagiarism_result['score']}% similarity — {plagiarism_result['label']}")
+        logger.info(f"Winston AI Plagiarism: {plagiarism_result['score']}% similarity ({plagiarism_result['label']})")
     else:
-        log(f"Copyscape: {plagiarism_result['message']}")
-        logger.warning(f"Copyscape error: {plagiarism_result['message']}")
+        log(f"Winston AI Plagiarism: {plagiarism_result['message']}")
+        logger.warning(f"Winston AI Plagiarism error: {plagiarism_result['message']}")
 
     quality_results = {
         "ai_detection": ai_result,
@@ -183,7 +182,17 @@ def run_crew(
         data_analyst_agent.llm        = get_llm("data_analyst",     agent_models, model)
         synthesis_agent.llm           = get_llm("synthesizer",      agent_models, model)
         writer_agent.llm              = get_llm("writer",           agent_models, model)
-        humanisation_agent.llm        = get_llm("humanisation",     agent_models, model)
+        # Humanisation always uses Claude when available — cross-model rewriting
+        # breaks AI detection patterns far better than same-model humanisation.
+        anthropic_key = os.getenv("ANTHROPIC_API_KEY", "")
+        if anthropic_key and "humanisation" not in agent_models:
+            humanisation_agent.llm = LLM(
+                model="anthropic/claude-sonnet-4-5",
+                api_key=anthropic_key
+            )
+            log("  humanisation: using anthropic/claude-sonnet-4-5 (cross-model)")
+        else:
+            humanisation_agent.llm = get_llm("humanisation", agent_models, model)
 
         # ── STEP 2: Build verified reference pool ─────────────────────────────
         log("Building verified reference pool - zero hallucination mode...")
@@ -411,11 +420,38 @@ Verified Reference Pool:
                     humanised_words   = humanised_output.split()
                     remaining_tail    = " ".join(words[MAX_HUMANISATION_WORDS:])
                     final_output      = humanised_output + "\n\n" + remaining_tail
-                    log(f"Humanisation complete (truncated mode): {len(final_output.split())} words total")
+                    log(f"Humanisation pass 1 complete (truncated mode): {len(final_output.split())} words total")
                 else:
                     final_output = humanised_output
-                    log(f"Humanisation complete: {len(final_output.split())} words")
+                    log(f"Humanisation pass 1 complete: {len(final_output.split())} words")
                 log_agent_complete(logger, "Humanisation Agent", True)
+
+                # ── Pass 2: Burstiness boost ──────────────────────────────────
+                log("Humanisation pass 2 — burstiness boost (Agent 7b)...")
+                try:
+                    burst_words = final_output.split()
+                    burst_input = " ".join(burst_words[:MAX_HUMANISATION_WORDS])
+                    burstiness_task = create_burstiness_task(burst_input)
+                    burst_crew = Crew(
+                        agents=[humanisation_agent],
+                        tasks=[burstiness_task],
+                        process=Process.sequential,
+                        verbose=True
+                    )
+                    b_result = burst_crew.kickoff()
+                    burst_output = extract_final_output(b_result)
+                    if burst_output and len(burst_output.split()) > 300:
+                        if len(burst_words) > MAX_HUMANISATION_WORDS:
+                            tail = " ".join(burst_words[MAX_HUMANISATION_WORDS:])
+                            final_output = burst_output + "\n\n" + tail
+                        else:
+                            final_output = burst_output
+                        log(f"Humanisation pass 2 complete: {len(final_output.split())} words")
+                    else:
+                        log("Pass 2 returned short output — keeping pass 1 result")
+                except Exception as e:
+                    log(f"Humanisation pass 2 warning: {e} — keeping pass 1 result")
+                    log_error(logger, e, "Humanisation pass 2")
             else:
                 log("Humanisation returned short/empty output — keeping original paper")
                 logger.warning("Humanisation returned short/empty output")
@@ -425,6 +461,24 @@ Verified Reference Pool:
             log(f"Humanisation Agent warning: {e} — keeping original paper")
             log_error(logger, e, "Humanisation Agent")
             log_agent_complete(logger, "Humanisation Agent", False)
+
+        # ── STEP 14b: Re-anchor verified references after humanisation ───────
+        # The humanisation LLM frequently drops the References section.
+        # Strip whatever reference block remains, then re-append the vault's
+        # CrossRef-validated APA list so the count is always accurate.
+        if apa_refs:
+            final_output = re.sub(
+                r'\n+(?:---\n+)?#{1,3}\s*[Rr]eferences\s*\n.*$',
+                '',
+                final_output,
+                flags=re.DOTALL
+            )
+            clean_refs_final = re.sub(r'REFERENCES\s*={3,}', '', apa_refs.strip()).strip()
+            clean_refs_final = re.sub(r'={3,}', '', clean_refs_final).strip()
+            final_output += f"\n\n---\n\n## References\n\n{clean_refs_final}"
+            st.session_state["references"] = clean_refs_final
+            log(f"Verified references re-anchored: {len(vault.validated)} references")
+            logger.info(f"Re-anchored {len(vault.validated)} verified references after humanisation")
 
         # ── STEP 15: Quality & Integrity checks (feature-flagged) ─────────────
         logger.info("Step 15: Running quality checks")
